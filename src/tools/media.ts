@@ -262,7 +262,7 @@ async function loadUploadFromUrl(sourceUrl: string, explicitTitle?: string): Pro
   const response = await axios.get<ArrayBuffer>(sourceUrl, {
     responseType: 'arraybuffer',
     headers: userAgentHeader(),
-    ...callerUrlRequestOptions(sourceUrl, maxMediaBytes())
+    ...(await callerUrlRequestOptions(sourceUrl, maxMediaBytes()))
   });
   const contentTypeHeader = response.headers['content-type'];
   const mimeType = normalizeMimeType(typeof contentTypeHeader === 'string' ? contentTypeHeader : undefined);

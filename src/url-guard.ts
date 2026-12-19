@@ -68,8 +68,44 @@ export function createLimiter(limit: number) {
     };
 }
 
+/**
+ * MCP_WP_BLOCKED_HOSTS: comma-separated names whose *current* addresses are
+ * also refused. For public addresses that are really your own network, e.g.
+ * a home WAN IP behind a DDNS name, where the router answers on 443. Resolved
+ * fresh for every fetch, so a changing DDNS address is followed.
+ */
+let blockedHostAddresses = new net.BlockList();
+
+function configuredBlockedHosts(): string[] {
+    return (process.env.MCP_WP_BLOCKED_HOSTS || '').split(',').map((h) => h.trim()).filter(Boolean);
+}
+
+export async function refreshBlockedHostAddresses(): Promise<void> {
+    // A BlockList (not a Set of strings) so every spelling of an address matches,
+    // including IPv4-mapped IPv6 in hex form (URL parsing turns ::ffff:1.2.3.4 into ::ffff:102:304).
+    const next = new net.BlockList();
+    const add = (address: string) => next.addAddress(address, net.isIP(address) === 6 ? 'ipv6' : 'ipv4');
+    for (const host of configuredBlockedHosts()) {
+        if (net.isIP(host)) { add(host); continue; }
+        try {
+            for (const { address } of await dns.promises.lookup(host, { all: true })) add(address);
+        } catch (error) {
+            // Fail closed: if a blocked name can't be resolved we can't tell what to block.
+            throw new BlockedAddressError(`Cannot resolve MCP_WP_BLOCKED_HOSTS entry '${host}': ${error instanceof Error ? error.message : error}`);
+        }
+    }
+    blockedHostAddresses = next;
+}
+
+function isBlockedAddress(address: string): boolean {
+    const bare = address.replace(/^\[|\]$/g, '');
+    const family = net.isIP(bare);
+    if (family === 0) return false;
+    return isNonPublicAddress(bare) || blockedHostAddresses.check(bare, family === 6 ? 'ipv6' : 'ipv4');
+}
+
 function assertPublicHost(hostname: string) {
-    if (isNonPublicAddress(hostname)) {
+    if (isBlockedAddress(hostname)) {
         throw new BlockedAddressError(`Refusing to fetch non-public address ${hostname}`);
     }
 }
@@ -83,7 +119,7 @@ const guardedLookup: net.LookupFunction = (hostname, options, callback) => {
     dns.lookup(hostname, { ...options, all: true }, (error, addresses) => {
         if (error) return (callback as any)(error);
         const list = addresses as dns.LookupAddress[];
-        const bad = list.find((a) => isNonPublicAddress(a.address));
+        const bad = list.find((a) => isBlockedAddress(a.address));
         if (bad) return (callback as any)(new BlockedAddressError(`Refusing to fetch ${hostname}: resolves to non-public address ${bad.address}`));
         if ((options as dns.LookupOptions).all) return (callback as any)(null, list);
         return (callback as any)(null, list[0].address, list[0].family);
@@ -99,9 +135,12 @@ const guardedHttpsAgent = new https.Agent({ lookup: guardedLookup });
  * (IP literals skip DNS lookup, so they are checked on the URL and on every
  * redirect target as well).
  */
-export function callerUrlRequestOptions(url: string, maxBytes: number) {
+export async function callerUrlRequestOptions(url: string, maxBytes: number) {
     const remote = isRemoteMode();
-    if (remote) assertPublicHost(new URL(url).hostname);
+    if (remote) {
+        await refreshBlockedHostAddresses();
+        assertPublicHost(new URL(url).hostname);
+    }
     return {
         // axios' `timeout` only fires on an idle socket; the signal bounds total time
         // (a server dripping a byte every 29 s would otherwise never time out).

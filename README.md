@@ -495,6 +495,7 @@ as a claude.ai custom connector.
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | Listen address |
 | `MCP_WP_ALLOW_LOCAL_FILES` | `false` | Over HTTP, `create_media` rejects `file_path` (it would read the *server's* disk, including `/proc/self/environ`). Set `true` only if you mean that. |
 | `MCP_WP_MEDIA_MAX_BYTES` | `52428800` | Size cap for a `create_media` `source_url` download (both modes) |
+| `MCP_WP_BLOCKED_HOSTS` | (none) | HTTP mode: comma-separated hostnames/IPs whose current addresses `source_url` must also refuse, for public addresses that are really your own network (e.g. a home WAN DDNS name the router answers on). Resolved on every fetch; an unresolvable entry fails closed. |
 
 Endpoints: `POST /mcp` (MCP), `GET /healthz` (unauthenticated liveness; does not
 call WordPress). A site that fails at startup is logged and retried on every

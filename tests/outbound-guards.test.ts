@@ -140,11 +140,27 @@ describe('create_media source_url', () => {
     try {
       const axios = (await import('axios')).default;
       const port = new URL(attacker.url).port;
-      await expect(axios.get(`http://localhost:${port}/x`, callerUrlRequestOptions(`http://localhost:${port}/x`, 1024))).rejects.toThrow(/non-public/);
+      await expect((async () => axios.get(`http://localhost:${port}/x`, await callerUrlRequestOptions(`http://localhost:${port}/x`, 1024)))()).rejects.toThrow(/non-public/);
       expect(proxied.hits).toEqual([]);
     } finally {
       delete process.env.HTTP_PROXY;
       await new Promise((r) => proxied.server.close(r));
+    }
+  });
+
+  it('over HTTP refuses addresses of MCP_WP_BLOCKED_HOSTS even though they are public (bug: the pod fetched the router UI via the home WAN IP)', async () => {
+    process.env.MCP_WP_TRANSPORT = 'http';
+    // 93.184.216.34 stands in for a public WAN IP; listed directly and via a name.
+    process.env.MCP_WP_BLOCKED_HOSTS = 'localhost, 93.184.216.34';
+    const { callerUrlRequestOptions } = await import('../src/url-guard.js');
+    try {
+      await expect(callerUrlRequestOptions('https://93.184.216.34/', 1024)).rejects.toThrow(/non-public/);
+      await expect(callerUrlRequestOptions('https://[::ffff:93.184.216.34]/', 1024)).rejects.toThrow(/non-public/);
+      await expect(callerUrlRequestOptions('https://93.184.216.35/', 1024)).resolves.toBeTruthy();
+      process.env.MCP_WP_BLOCKED_HOSTS = 'no-such-host.invalid';
+      await expect(callerUrlRequestOptions('https://93.184.216.35/', 1024)).rejects.toThrow(/Cannot resolve/);
+    } finally {
+      delete process.env.MCP_WP_BLOCKED_HOSTS;
     }
   });
 
