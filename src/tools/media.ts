@@ -1,6 +1,7 @@
 // src/tools/media.ts
 import axios from 'axios';
 import FormData from 'form-data';
+import { callerUrlRequestOptions, isRemoteMode } from '../url-guard.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -257,7 +258,8 @@ async function loadUploadFromUrl(sourceUrl: string, explicitTitle?: string): Pro
 
   const response = await axios.get<ArrayBuffer>(sourceUrl, {
     responseType: 'arraybuffer',
-    headers: userAgentHeader()
+    headers: userAgentHeader(),
+    ...callerUrlRequestOptions(sourceUrl, maxMediaBytes())
   });
   const contentTypeHeader = response.headers['content-type'];
   const mimeType = normalizeMimeType(typeof contentTypeHeader === 'string' ? contentTypeHeader : undefined);
@@ -276,11 +278,17 @@ async function loadUploadFromUrl(sourceUrl: string, explicitTitle?: string): Pro
  * Over stdio the caller is the local user, so reading a local file is the
  * point. Over HTTP the caller is remote and the file would be read from the
  * server's own filesystem: /proc/self/environ alone holds every WordPress
- * password and the MCP token. Opt back in with MCP_ALLOW_LOCAL_FILES=true.
+ * password and the MCP token. Opt back in with MCP_WP_ALLOW_LOCAL_FILES=true.
  */
 function localFileUploadsAllowed(): boolean {
-  if ((process.env.MCP_TRANSPORT || 'stdio').toLowerCase() !== 'http') return true;
-  return process.env.MCP_ALLOW_LOCAL_FILES === 'true';
+  if (!isRemoteMode()) return true;
+  return process.env.MCP_WP_ALLOW_LOCAL_FILES === 'true';
+}
+
+/** Cap on a source_url download: without one, a single call can buffer gigabytes. */
+function maxMediaBytes(): number {
+  const configured = Number(process.env.MCP_WP_MEDIA_MAX_BYTES);
+  return Number.isFinite(configured) && configured > 0 ? configured : 50 * 1024 * 1024;
 }
 
 async function loadUploadSource(params: CreateMediaParams) {

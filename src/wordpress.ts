@@ -73,6 +73,16 @@ export function logToFile(message: string, level: 'debug' | 'info' | 'error' = '
   }
 }
 
+/** Copy of a headers object with credentials masked, for logs (pod logs are not secret storage). */
+function redactAuth(headers: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) out[key] = redactAuth(value);
+    else out[key] = /^(authorization|cookie|x-wp-nonce)$/i.test(key) ? '[redacted]' : value;
+  }
+  return out;
+}
+
 /**
  * Make a request to the WordPress API
  * @param method HTTP method
@@ -106,6 +116,12 @@ export async function makeWordPressRequest(
   
   // Handle potential leading slash in endpoint
   const path = endpoint.startsWith('/') ? endpoint.substring(1) : endpoint;
+  // Endpoints are built from caller input (content_type, plugin, ids). An
+  // absolute or protocol-relative one would make axios ignore baseURL and send
+  // this site's Basic auth header to whatever host the caller named.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith('/') || path.startsWith('\\')) {
+    throw new Error(`Invalid WordPress endpoint '${endpoint}': must be a path relative to the REST API`);
+  }
 
   try {
     const fullUrl = `${client.defaults.baseURL}${path}`;
@@ -134,7 +150,7 @@ REQUEST:
 URL: ${fullUrl}
 Method: ${method}
 Site: ${options?.siteId || 'default'}
-Headers: ${JSON.stringify({...client.defaults.headers, ...requestConfig.headers}, null, 2)}
+Headers: ${JSON.stringify(redactAuth({...client.defaults.headers, ...requestConfig.headers}), null, 2)}
 Data: ${options?.isFormData ? '(FormData not shown)' : JSON.stringify(data, null, 2)}
 `;
     logToFile(requestLog, 'debug');

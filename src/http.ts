@@ -15,9 +15,13 @@ export const MCP_PATH = '/mcp';
 export const HEALTH_PATH = '/healthz';
 
 // Tool arguments are JSON (content bodies, not file uploads: file_path is
-// disabled over HTTP and source_url is fetched server-side), so a few MB is
-// generous while still bounding what an unauthenticated sender can make us buffer.
+// disabled over HTTP and source_url downloads happen server-side under their
+// own cap), so a few MB is generous.
 const DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+// JSON-RPC batches fan out: 2000 tools/list calls in a 111 KB body produced a
+// 79 MB response. No real client batches more than a handful.
+export const MAX_BATCH_SIZE = 20;
 
 export interface HttpServerOptions {
     /** Shared secret every MCP request must present as `Authorization: Bearer <token>`. */
@@ -40,7 +44,7 @@ export function isAuthorized(header: string | undefined, expectedToken: string):
     if (!header) return false;
     const match = /^Bearer\s+(.+)$/i.exec(header.trim());
     if (!match) return false;
-    return timingSafeEqual(digest(match[1].trim()), digest(expectedToken));
+    return timingSafeEqual(digest(match[1].trim()), digest(expectedToken.trim()));
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -106,6 +110,10 @@ async function handleMcpPost(req: IncomingMessage, res: ServerResponse, maxBodyB
         jsonRpcError(res, 400, -32700, 'Parse error: request body is not valid JSON');
         return;
     }
+    if (Array.isArray(body) && body.length > MAX_BATCH_SIZE) {
+        jsonRpcError(res, 400, -32600, `Batch too large: at most ${MAX_BATCH_SIZE} messages per request`);
+        return;
+    }
 
     const server = createMcpServer();
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
@@ -117,14 +125,42 @@ async function handleMcpPost(req: IncomingMessage, res: ServerResponse, maxBodyB
     await transport.handleRequest(req, res, body);
 }
 
-export function createHttpServer(options: HttpServerOptions): Server {
-    if (!options.authToken || options.authToken.length < MIN_TOKEN_LENGTH) {
-        throw new Error(`MCP_AUTH_TOKEN must be set to at least ${MIN_TOKEN_LENGTH} characters in HTTP mode`);
+/** Throws unless the token is usable. Trimmed: a secret file ending in a newline must still match. */
+export function validateAuthToken(token: string | undefined): string {
+    const trimmed = (token ?? '').trim();
+    if (trimmed.length < MIN_TOKEN_LENGTH) {
+        throw new Error(`MCP_WP_AUTH_TOKEN must be set to at least ${MIN_TOKEN_LENGTH} characters in HTTP mode`);
     }
+    return trimmed;
+}
+
+export function createHttpServer(options: HttpServerOptions): Server {
+    const authToken = validateAuthToken(options.authToken);
     const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
 
     return createServer((req, res) => {
-        const url = new URL(req.url ?? '/', 'http://localhost');
+        // Everything synchronous is inside this try: a throw here would be an
+        // uncaughtException, which exits the process. `GET //[` alone used to
+        // do that, before authentication.
+        try {
+            route(req, res, authToken, maxBodyBytes);
+        } catch (error) {
+            logToFile(`MCP HTTP handler error: ${error instanceof Error ? error.message : error}`, 'error');
+            sendJson(res, 400, { error: 'Bad request' });
+            req.resume();
+        }
+    });
+}
+
+function route(req: IncomingMessage, res: ServerResponse, authToken: string, maxBodyBytes: number) {
+        let url: URL;
+        try {
+            url = new URL(req.url ?? '/', 'http://localhost');
+        } catch {
+            sendJson(res, 400, { error: 'Bad request' });
+            req.resume();
+            return;
+        }
 
         if (url.pathname === HEALTH_PATH) {
             // Liveness only: deliberately does not call WordPress, so a site
@@ -133,12 +169,13 @@ export function createHttpServer(options: HttpServerOptions): Server {
             return;
         }
 
-        if (url.pathname !== MCP_PATH) {
+        // Accept a trailing slash: easy to paste into a connector URL.
+        if (url.pathname !== MCP_PATH && url.pathname !== `${MCP_PATH}/`) {
             sendJson(res, 404, { error: 'Not found' });
             return;
         }
 
-        if (!isAuthorized(req.headers.authorization, options.authToken)) {
+        if (!isAuthorized(req.headers.authorization, authToken)) {
             jsonRpcError(res, 401, -32001, 'Unauthorized', { 'WWW-Authenticate': 'Bearer' });
             req.resume();
             return;
@@ -155,7 +192,6 @@ export function createHttpServer(options: HttpServerOptions): Server {
             logToFile(`MCP HTTP request failed: ${error instanceof Error ? error.stack || error.message : error}`, 'error');
             jsonRpcError(res, 500, -32603, 'Internal server error');
         });
-    });
 }
 
 export function startHttpServer(options: HttpServerOptions & { port: number; host: string }): Promise<Server> {

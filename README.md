@@ -484,33 +484,44 @@ MCP_WP_STRIP_FIELDS=yoast_head,yoast_head_json
 ## Running as a remote (HTTP) server
 
 By default the server speaks MCP over stdio, as a child process of a desktop
-client. Set `MCP_TRANSPORT=http` to run it as a long-lived network service
+client. Set `MCP_WP_TRANSPORT=http` to run it as a long-lived network service
 instead (Streamable HTTP, stateless), for example so cloud agents can reach it
 as a claude.ai custom connector.
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `MCP_TRANSPORT` | `stdio` | `stdio` or `http` |
-| `MCP_AUTH_TOKEN` | (required) | Shared secret, at least 32 characters. Every request to `/mcp` must send `Authorization: Bearer <token>`; the server refuses to start without one. Generate with `openssl rand -hex 32`. |
+| `MCP_WP_TRANSPORT` | `stdio` | `http` to serve HTTP; anything else (including unset) means stdio |
+| `MCP_WP_AUTH_TOKEN` | (required for http) | Shared secret, at least 32 characters. Every request to `/mcp` must send `Authorization: Bearer <token>`; the server refuses to start without one. |
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | Listen address |
-| `MCP_ALLOW_LOCAL_FILES` | `false` | Over HTTP, `create_media` rejects `file_path` (it would read the *server's* disk, including `/proc/self/environ`). Set `true` only if you mean that. |
+| `MCP_WP_ALLOW_LOCAL_FILES` | `false` | Over HTTP, `create_media` rejects `file_path` (it would read the *server's* disk, including `/proc/self/environ`). Set `true` only if you mean that. |
+| `MCP_WP_MEDIA_MAX_BYTES` | `52428800` | Size cap for a `create_media` `source_url` download (both modes) |
 
 Endpoints: `POST /mcp` (MCP), `GET /healthz` (unauthenticated liveness; does not
-call WordPress). A site that is unreachable at startup is logged and retried on
-the next tool call instead of stopping the server.
+call WordPress). A site that fails at startup is logged and retried on every
+tool call instead of stopping the server.
+
+Over HTTP the caller is remote, so `create_media` `source_url` downloads refuse
+private, loopback, link-local and other non-public addresses (checked after DNS
+resolution and on every redirect), and batches are capped at 20 messages.
+
+Note that `.env` in the working directory is loaded, so a stray
+`MCP_WP_TRANSPORT=http` there switches the server to HTTP.
 
 A `Dockerfile` is included:
 
 ```bash
 docker build -t mcp-wp .
-docker run -p 8080:8080 -e MCP_AUTH_TOKEN=$(openssl rand -hex 32) \
+TOKEN=$(openssl rand -hex 32); echo "$TOKEN"   # the client needs this value
+docker run -p 8080:8080 -e MCP_WP_AUTH_TOKEN="$TOKEN" \
   -e WORDPRESS_API_URL=https://your-site.com -e WORDPRESS_USERNAME=... -e WORDPRESS_PASSWORD=... mcp-wp
 ```
 
-In claude.ai, add it as a custom connector with the URL `https://<host>/mcp`
-and choose **API key**, sent as `Authorization: Bearer`, with the token. The
-WordPress account behind it bounds what the connector can do, so give it the
-lowest role the work needs (Editor for content).
+In claude.ai, add a custom connector with the URL `https://<host>/mcp` and give
+it the token as a fixed credential: either **API key** sent as
+`Authorization: Bearer`, or under **Request headers** the header
+`authorization` with the value `Bearer <token>` (the prefix is not added for
+you there). The WordPress account behind the server bounds what the connector
+can do, so give it the lowest role the work needs (Editor for content).
 
 ## User Agent
 

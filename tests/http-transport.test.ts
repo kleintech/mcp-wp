@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest';
 import type { AddressInfo } from 'node:net';
+import { connect } from 'node:net';
 import type { Server } from 'node:http';
 
 // Every WordPress call is recorded, so the auth tests can prove a rejected
@@ -90,8 +91,8 @@ describe('HTTP transport auth (bug: the server is on the Internet holding WordPr
 
   it('refuses to start with no token or a short one, instead of serving unauthenticated', async () => {
     const { createHttpServer } = await import('../src/http.js');
-    expect(() => createHttpServer({ authToken: '' })).toThrow(/MCP_AUTH_TOKEN/);
-    expect(() => createHttpServer({ authToken: 'short' })).toThrow(/MCP_AUTH_TOKEN/);
+    expect(() => createHttpServer({ authToken: '' })).toThrow(/MCP_WP_AUTH_TOKEN/);
+    expect(() => createHttpServer({ authToken: 'short' })).toThrow(/MCP_WP_AUTH_TOKEN/);
   });
 });
 
@@ -151,15 +152,58 @@ describe('HTTP transport MCP traffic', () => {
   });
 });
 
+// Raw socket: fetch() refuses to send a malformed request target.
+function rawRequest(port: number, requestLine: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, '127.0.0.1', () => socket.write(`${requestLine}\r\nHost: x\r\nConnection: close\r\n\r\n`));
+    let data = '';
+    socket.on('data', (chunk) => (data += chunk));
+    socket.on('end', () => resolve(data));
+    socket.on('error', reject);
+  });
+}
+
+describe('HTTP transport hardening (review round 1)', () => {
+  it('answers an unparseable request target with 400 and stays up (bug: `GET //[` threw in the handler and exited the process, unauthenticated)', async () => {
+    const port = (server.address() as AddressInfo).port;
+    const response = await rawRequest(port, 'GET //[ HTTP/1.1');
+    expect(response).toMatch(/^HTTP\/1\.1 400/);
+    expect((await fetch(`${base}/healthz`)).status).toBe(200);
+  });
+
+  it('rejects a JSON-RPC batch over the cap (bug: 2000 tools/list in one 111 KB body produced a 79 MB response)', async () => {
+    const { MAX_BATCH_SIZE } = await import('../src/http.js');
+    const batch = Array.from({ length: MAX_BATCH_SIZE + 1 }, (_, i) => ({ jsonrpc: '2.0', id: i, method: 'tools/list', params: {} }));
+    const res = await post(JSON.stringify(batch));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.message).toMatch(/Batch too large/);
+  });
+
+  it('accepts a token configured with a trailing newline (bug: secret files ending in \\n gave permanent 401s)', async () => {
+    const { isAuthorized, validateAuthToken } = await import('../src/http.js');
+    expect(isAuthorized(`Bearer ${TOKEN}`, `${TOKEN}\n`)).toBe(true);
+    expect(validateAuthToken(`${TOKEN}\n`)).toBe(TOKEN);
+    // 31 real characters padded with whitespace must still be too short.
+    expect(() => validateAuthToken(`${'x'.repeat(31)}\n\n`)).toThrow(/MCP_WP_AUTH_TOKEN/);
+  });
+
+  it('serves /mcp/ with a trailing slash, still behind auth', async () => {
+    const noAuth = await fetch(`${base}/mcp/`, { method: 'POST', headers: MCP_HEADERS, body: INIT });
+    expect(noAuth.status).toBe(401);
+    const ok = await fetch(`${base}/mcp/`, { method: 'POST', headers: { ...MCP_HEADERS, Authorization: `Bearer ${TOKEN}` }, body: INIT });
+    expect(ok.status).toBe(200);
+  });
+});
+
 describe('create_media file_path over HTTP (bug: remote caller reads /proc/self/environ and uploads the secrets)', () => {
   const saved = { ...process.env };
   afterEach(() => {
     process.env = { ...saved };
   });
 
-  it('refuses file_path when MCP_TRANSPORT=http, before touching the filesystem or WordPress', async () => {
-    process.env.MCP_TRANSPORT = 'http';
-    delete process.env.MCP_ALLOW_LOCAL_FILES;
+  it('refuses file_path when MCP_WP_TRANSPORT=http, before touching the filesystem or WordPress', async () => {
+    process.env.MCP_WP_TRANSPORT = 'http';
+    delete process.env.MCP_WP_ALLOW_LOCAL_FILES;
     const { mediaHandlers } = await import('../src/tools/media.js');
     const result: any = await (mediaHandlers as any).create_media({ file_path: '/proc/self/environ' });
     expect(result.toolResult.isError).toBe(true);
@@ -168,7 +212,7 @@ describe('create_media file_path over HTTP (bug: remote caller reads /proc/self/
   });
 
   it('still allows file_path over stdio (the local-desktop use case it exists for)', async () => {
-    delete process.env.MCP_TRANSPORT;
+    delete process.env.MCP_WP_TRANSPORT;
     const { mediaHandlers } = await import('../src/tools/media.js');
     const result: any = await (mediaHandlers as any).create_media({ file_path: '/definitely/not/here.png' });
     // Reaches the filesystem check: proves the gate did not fire.

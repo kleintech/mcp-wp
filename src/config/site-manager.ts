@@ -204,6 +204,9 @@ export class SiteManager {
     
     const client = axios.create({
       baseURL,
+      // Never let a request URL replace baseURL: the client carries this
+      // site's credentials on every request (see makeWordPressRequest).
+      allowAbsoluteUrls: false,
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Basic ${auth}`,

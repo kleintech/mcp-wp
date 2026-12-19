@@ -64,7 +64,7 @@ The app password can be generated from WordPress admin panel following the [Appl
 1. **MCP Server (`src/server.ts`)**: 
    - Entry point that initializes the MCP server using the ModelContextProtocol SDK
    - Registers all WordPress tools with their handlers
-   - Uses StdioServerTransport by default; `MCP_TRANSPORT=http` serves stateless Streamable HTTP instead (`src/http.ts`, bearer auth via `MCP_AUTH_TOKEN`, `/mcp` + `/healthz`)
+   - Uses StdioServerTransport by default; `MCP_WP_TRANSPORT=http` serves stateless Streamable HTTP instead (`src/http.ts`, bearer auth via `MCP_WP_AUTH_TOKEN`, `/mcp` + `/healthz`); outbound fetches of caller-supplied URLs go through `src/url-guard.ts`
    - Tool registration lives in `src/create-server.ts` (`createMcpServer()`), a factory because HTTP mode builds one server per request
    - Validates environment variables and establishes WordPress connection on startup
 
