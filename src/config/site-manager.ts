@@ -11,6 +11,21 @@ export interface SiteConfig {
   default?: boolean;
 }
 
+/**
+ * A redirect target is the same site when hostname and port match, or it is
+ * the same hostname upgraded from http to https on the default port.
+ */
+export function isSameSiteRedirect(baseURL: string, target: { protocol?: string; hostname?: string; port?: string | number }): boolean {
+  const base = new URL(baseURL);
+  const defaultPort = (protocol: string) => (protocol === 'https:' ? '443' : '80');
+  const targetProtocol = String(target.protocol ?? base.protocol);
+  const targetPort = String(target.port || defaultPort(targetProtocol));
+  const basePort = base.port || defaultPort(base.protocol);
+  if (String(target.hostname ?? '').toLowerCase() !== base.hostname.toLowerCase()) return false;
+  if (targetPort === basePort && targetProtocol === base.protocol) return true;
+  return base.protocol === 'http:' && targetProtocol === 'https:' && targetPort === '443';
+}
+
 export class SiteManager {
   private sites = new Map<string, SiteConfig>();
   private clients = new Map<string, AxiosInstance>();
@@ -207,6 +222,16 @@ export class SiteManager {
       // Never let a request URL replace baseURL: the client carries this
       // site's credentials on every request (see makeWordPressRequest).
       allowAbsoluteUrls: false,
+      // A hung site must not hold a tool call (and its HTTP request) forever.
+      timeout: 60_000,
+      // Redirects may only stay on the site's own host (e.g. a trailing-slash
+      // fix). Otherwise an open redirect on the site turns the client into a
+      // proxy to anywhere, LAN and cloud metadata included.
+      beforeRedirect: (options: Record<string, any>) => {
+        if (!isSameSiteRedirect(baseURL, options)) {
+          throw new Error(`Refusing redirect from site '${site.id}' to another host (${options.hostname}:${options.port ?? ''})`);
+        }
+      },
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Basic ${auth}`,

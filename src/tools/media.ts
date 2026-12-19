@@ -1,7 +1,10 @@
 // src/tools/media.ts
 import axios from 'axios';
 import FormData from 'form-data';
-import { callerUrlRequestOptions, isRemoteMode } from '../url-guard.js';
+import { callerUrlRequestOptions, createLimiter, isRemoteMode } from '../url-guard.js';
+
+// Process-wide: per-call caps alone let a 20-message batch buffer ~20x the cap.
+const mediaUploadLimiter = createLimiter(2);
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -317,6 +320,10 @@ function appendOptionalFormField(form: FormData, key: string, value: string | nu
 }
 
 async function uploadMedia(params: CreateMediaParams): Promise<WPMedia> {
+  return mediaUploadLimiter(() => uploadMediaUnlimited(params));
+}
+
+async function uploadMediaUnlimited(params: CreateMediaParams): Promise<WPMedia> {
   const uploadSource = await loadUploadSource(params);
   const form = new FormData();
   const title = params.title?.trim() || uploadSource.derivedTitle;

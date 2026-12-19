@@ -28,7 +28,11 @@ for (const [prefix, bits] of [
 ] as const) {
     blocked.addSubnet(prefix, bits, 'ipv4');
 }
-for (const [prefix, bits] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['64:ff9b::', 96]] as const) {
+// ::/96 also covers IPv4-compatible (::127.0.0.1); 2002::/16 is 6to4, which embeds an IPv4.
+for (const [prefix, bits] of [
+    ['::', 96], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8],
+    ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['100::', 64], ['2002::', 16],
+] as const) {
     blocked.addSubnet(prefix, bits, 'ipv6');
 }
 
@@ -44,6 +48,25 @@ export function isNonPublicAddress(address: string): boolean {
 }
 
 export class BlockedAddressError extends Error {}
+
+/**
+ * At most `limit` callers at a time. Each source_url download can buffer up to
+ * the size cap (twice, with the multipart copy), so concurrency bounds memory.
+ */
+export function createLimiter(limit: number) {
+    let active = 0;
+    const waiting: Array<() => void> = [];
+    return async function run<T>(task: () => Promise<T>): Promise<T> {
+        if (active >= limit) await new Promise<void>((resolve) => waiting.push(resolve));
+        active++;
+        try {
+            return await task();
+        } finally {
+            active--;
+            waiting.shift()?.();
+        }
+    };
+}
 
 function assertPublicHost(hostname: string) {
     if (isNonPublicAddress(hostname)) {
@@ -80,12 +103,17 @@ export function callerUrlRequestOptions(url: string, maxBytes: number) {
     const remote = isRemoteMode();
     if (remote) assertPublicHost(new URL(url).hostname);
     return {
+        // axios' `timeout` only fires on an idle socket; the signal bounds total time
+        // (a server dripping a byte every 29 s would otherwise never time out).
         timeout: 30_000,
+        signal: AbortSignal.timeout(60_000),
         maxContentLength: maxBytes,
         maxBodyLength: maxBytes,
         maxRedirects: 5,
         ...(remote
             ? {
+                // HTTP(S)_PROXY would make the proxy resolve the name, skipping the guarded lookup.
+                proxy: false as const,
                 httpAgent: guardedHttpAgent,
                 httpsAgent: guardedHttpsAgent,
                 beforeRedirect: (options: Record<string, any>) => assertPublicHost(String(options.hostname ?? '')),
