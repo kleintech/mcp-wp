@@ -3,54 +3,9 @@
 import * as dotenv from 'dotenv';
 dotenv.config(); // Load environment variables from .env first
 
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { allTools, toolHandlers } from './tools/index.js';
-import { z } from 'zod';
-import { zodToJsonSchema } from 'zod-to-json-schema';
-
-
-// Create MCP server instance.
-// capabilities.tools must be the capability flags object, NOT a map of tool
-// definitions — server.tool() registration below handles tool advertisement.
-// Stuffing tool objects here serialized their zod schemas into every
-// initialize response (~65KB of internals per connection).
-const server = new McpServer({
-    name: "wordpress",
-    version: "0.0.1"
-}, {
-    capabilities: {
-        tools: {}
-    }
-});
-
-// Register each tool from our tools list with its corresponding handler
-for (const tool of allTools) {
-    const handler = toolHandlers[tool.name as keyof typeof toolHandlers];
-    if (!handler) continue;
-    
-    const wrappedHandler = async (args: any) => {
-        // The handler functions are already typed with their specific parameter types
-        const result = await handler(args);
-        return {
-            content: result.toolResult.content.map((item: { type: string; text: string }) => ({
-                ...item,
-                type: "text" as const
-            })),
-            isError: result.toolResult.isError
-        };
-    };
-    
-    // Tool modules define inputSchema.properties as zod shapes (see CLAUDE.md);
-    // passing raw JSON Schema here collapses the published schema to {}.
-    const rawShape = tool.inputSchema.properties as z.ZodRawShape;
-    // Cast bypasses TS2589: server.tool's generic resolves ShapeOutput<Args>
-    // against the SDK's z3|z4 union schema type, exploding instantiation depth.
-    (server.tool as (name: string, description: string, schema: z.ZodRawShape, cb: typeof wrappedHandler) => unknown)(
-        tool.name, tool.description ?? '', rawShape, wrappedHandler
-    );
-
-}
+import { allTools } from './tools/index.js';
+import { createMcpServer } from './create-server.js';
 
 async function main() {
     const { logToFile } = await import('./wordpress.js');
@@ -61,22 +16,46 @@ async function main() {
     logToFile(`Working directory: ${process.cwd()}`, 'info');
 
     try {
+        const transportMode = (process.env.MCP_TRANSPORT || 'stdio').toLowerCase();
+
         logToFile('Initializing WordPress client...');
         const { initWordPress } = await import('./wordpress.js');
-        await initWordPress();
-        logToFile('WordPress client initialized successfully.');
+        try {
+            await initWordPress();
+            logToFile('WordPress client initialized successfully.');
+        } catch (error) {
+            // A long-lived HTTP service must not crash-loop because a site is
+            // briefly unreachable at boot: clients are created lazily and a
+            // failed connection is retried on the next tool call. Bad config
+            // (no sites, unknown default) is still fatal.
+            const message = error instanceof Error ? error.message : String(error);
+            if (transportMode !== 'http' || !message.startsWith('Failed to connect')) throw error;
+            logToFile(`WordPress not reachable at startup, continuing (will retry per request): ${message}`, 'error');
+        }
 
         logToFile('Setting up server transport...');
-        const transport = new StdioServerTransport();
-        await server.connect(transport);
-        logToFile('WordPress MCP Server running on stdio');
+        if (transportMode === 'http') {
+            const { startHttpServer, MCP_PATH } = await import('./http.js');
+            const port = Number(process.env.PORT || 8080);
+            const host = process.env.HOST || '0.0.0.0';
+            await startHttpServer({ port, host, authToken: process.env.MCP_AUTH_TOKEN || '' });
+            logToFile(`WordPress MCP Server listening on http://${host}:${port}${MCP_PATH}`, 'info');
+        } else if (transportMode === 'stdio') {
+            const transport = new StdioServerTransport();
+            await createMcpServer().connect(transport);
+            logToFile('WordPress MCP Server running on stdio');
+        } else {
+            throw new Error(`Unknown MCP_TRANSPORT '${process.env.MCP_TRANSPORT}' (expected 'stdio' or 'http')`);
+        }
         logToFile(`Registered ${allTools.length} tools`);
     } catch (error: any) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         const errorStack = error instanceof Error ? error.stack : undefined;
-        logToFile(`Failed to initialize server: ${errorMessage}`);
+        // 'error' level: the default log level is error, so at the default
+        // 'debug' level the reason for exiting was silently swallowed.
+        logToFile(`Failed to initialize server: ${errorMessage}`, 'error');
         if (errorStack) {
-            logToFile(`Stack trace: ${errorStack}`);
+            logToFile(`Stack trace: ${errorStack}`, 'error');
         }
         process.exit(1);
     }

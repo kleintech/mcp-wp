@@ -272,6 +272,17 @@ async function loadUploadFromUrl(sourceUrl: string, explicitTitle?: string): Pro
   };
 }
 
+/**
+ * Over stdio the caller is the local user, so reading a local file is the
+ * point. Over HTTP the caller is remote and the file would be read from the
+ * server's own filesystem: /proc/self/environ alone holds every WordPress
+ * password and the MCP token. Opt back in with MCP_ALLOW_LOCAL_FILES=true.
+ */
+function localFileUploadsAllowed(): boolean {
+  if ((process.env.MCP_TRANSPORT || 'stdio').toLowerCase() !== 'http') return true;
+  return process.env.MCP_ALLOW_LOCAL_FILES === 'true';
+}
+
 async function loadUploadSource(params: CreateMediaParams) {
   const sourceCount = Number(Boolean(params.source_url)) + Number(Boolean(params.file_path));
 
@@ -280,6 +291,9 @@ async function loadUploadSource(params: CreateMediaParams) {
   }
 
   if (params.file_path) {
+    if (!localFileUploadsAllowed()) {
+      throw new Error('file_path uploads are disabled when the server runs over HTTP (the path would be read on the server, not on your machine). Use source_url instead.');
+    }
     return loadUploadFromFilePath(params.file_path, params.title);
   }
 
