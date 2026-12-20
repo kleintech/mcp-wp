@@ -13,9 +13,11 @@ on:
 permissions:
   contents: read
 
+# Superseded PR runs are cancelled; runs on main (push, weekly, manual) never are, since a
+# deployment gates on their results.
 concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: true
+  group: tests-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:

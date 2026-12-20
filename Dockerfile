@@ -11,9 +11,8 @@
 #
 # Clients then POST to http://host:8080/mcp with `Authorization: Bearer <token>`.
 
-ARG NODE_VERSION=22
-
-FROM node:${NODE_VERSION}-slim AS deps
+# Literal base tags (no ARG) so Dependabot can see and bump them.
+FROM node:22-slim AS deps
 WORKDIR /app
 # The lockfile is required: npm ci installs exactly the tracked versions (a missing
 # lockfile fails the build rather than quietly building an unpinned image).
@@ -26,7 +25,7 @@ COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build && npm prune --omit=dev
 
-FROM node:${NODE_VERSION}-slim AS runtime
+FROM node:22-slim AS runtime
 ENV NODE_ENV=production \
     MCP_WP_TRANSPORT=http \
     PORT=8080 \
