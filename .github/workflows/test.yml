@@ -4,6 +4,18 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Weekly, so a newly published advisory against a locked dependency turns the
+  # audit job red even when nobody pushes.
+  schedule:
+    - cron: '17 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -25,9 +37,63 @@ jobs:
       # vitest's optional peer chain ("Cannot read properties of null (reading
       # 'edgesOut')"); npm ci never builds an ideal tree, so it is unaffected.
       # --ignore-scripts skips the `prepare` hook (which runs `npm run build`).
-      # Vitest uses esbuild and does not require a prior `tsc` build.
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      # Vitest uses esbuild and never runs tsc, so type errors only show up here.
+      - name: Type-check and build
+        run: npm run build
+
       - name: Run tests
         run: npm test
+
+  audit:
+    name: npm audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+
+      # Reads the lockfile only (no install). Fails on any advisory of moderate or
+      # higher, dev dependencies included; fix by upgrading, or record why not.
+      - name: Audit locked dependencies
+        run: npm audit --package-lock-only --audit-level=moderate
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The image the lab deploys. Building it here catches a broken Dockerfile or
+      # lockfile before the lab's deploy job does; the smoke test checks that the
+      # server starts in HTTP mode, answers /healthz, and refuses /mcp without a token.
+      - name: Build
+        run: docker build -t mcp-wp:ci .
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          token=$(openssl rand -hex 32)
+          docker run -d --name mcp -p 8080:8080 \
+            -e MCP_WP_AUTH_TOKEN="$token" \
+            -e WORDPRESS_API_URL=https://example.invalid \
+            -e WORDPRESS_USERNAME=ci -e WORDPRESS_PASSWORD=ci \
+            mcp-wp:ci
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8080/healthz >/dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8080/healthz
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8080/mcp)
+          [ "$code" = 401 ] || { echo "expected 401 without a token, got $code"; docker logs mcp; exit 1; }
+          tools=$(curl -sS -X POST http://127.0.0.1:8080/mcp \
+            -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            -H 'Accept: application/json, text/event-stream' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
+            | sed -n 's/^data: //p' | jq '.result.tools | length')
+          [ "$tools" -gt 0 ] || { echo "tools/list returned no tools"; docker logs mcp; exit 1; }
+          echo "healthz OK, 401 without token, $tools tools"
