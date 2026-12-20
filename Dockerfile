@@ -15,12 +15,11 @@ ARG NODE_VERSION=22
 
 FROM node:${NODE_VERSION}-slim AS deps
 WORKDIR /app
-COPY package.json package-lock.json* ./
+# The lockfile is required: npm ci installs exactly the tracked versions (a missing
+# lockfile fails the build rather than quietly building an unpinned image).
+COPY package.json package-lock.json ./
 # --ignore-scripts: the `prepare` hook runs tsc, and the sources are not copied yet.
-# package-lock.json is not tracked in this repo, so a fresh clone has none; without a
-# lockfile npm's resolver crashes on the dependency tree's peer ranges, hence
-# --legacy-peer-deps on that path. Build with a lockfile present for reproducible images.
-RUN if [ -f package-lock.json ]; then npm ci --ignore-scripts; else npm install --ignore-scripts --legacy-peer-deps; fi
+RUN npm ci --ignore-scripts
 
 FROM deps AS build
 COPY tsconfig.json ./
