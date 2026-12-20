@@ -20,10 +20,14 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
 
+      # npm ci installs exactly what package-lock.json pins. A plain `npm install`
+      # re-resolves the tree, and npm 10.9 (Node 22) crashes doing that on
+      # vitest's optional peer chain ("Cannot read properties of null (reading
+      # 'edgesOut')"); npm ci never builds an ideal tree, so it is unaffected.
       # --ignore-scripts skips the `prepare` hook (which runs `npm run build`).
       # Vitest uses esbuild and does not require a prior `tsc` build.
       - name: Install dependencies
-        run: npm install --ignore-scripts
+        run: npm ci --ignore-scripts
 
       - name: Run tests
         run: npm test
