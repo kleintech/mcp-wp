@@ -41,9 +41,10 @@ jobs:
           node-version: '22.x'
           registry-url: 'https://registry.npmjs.org'
 
+      # npm ci: install exactly the locked tree (see test.yml for why not npm install).
       # --ignore-scripts skips the `prepare` hook; the build runs explicitly below.
       - name: Install dependencies
-        run: npm install --ignore-scripts
+        run: npm ci --ignore-scripts
 
       - name: Resolve and verify version
         id: v
