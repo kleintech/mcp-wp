@@ -3,7 +3,6 @@ import { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { makeWordPressRequest } from '../wordpress.js';
 import { WPUser } from '../types/wordpress-types.js';
 import { z } from 'zod';
-import { zodToJsonSchema } from 'zod-to-json-schema';
 
 const listUsersSchema = z.object({
   site_id: z.string().optional().describe("Site ID (for multi-site setups)"),

@@ -3,7 +3,6 @@ import { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { makeWordPressRequest } from '../wordpress.js';
 import { WPPlugin } from '../types/wordpress-types.js';
 import { z } from 'zod';
-import { zodToJsonSchema } from 'zod-to-json-schema';
 
 // Note: Plugin operations require authentication with admin privileges
 // and use a different endpoint than the standard WP API (wp-json/wp/v2/plugins)
@@ -32,7 +31,7 @@ const deactivatePluginSchema = z.object({
 
 const createPluginSchema = z.object({
   site_id: z.string().optional().describe("Site ID (for multi-site setups)"),
-  slug: z.string({ required_error: "Plugin slug is required" }).describe("WordPress.org plugin directory slug, e.g., 'akismet', 'elementor', 'wordpress-seo'"),
+  slug: z.string({ error: (issue) => (issue.input === undefined ? "Plugin slug is required" : undefined) }).describe("WordPress.org plugin directory slug, e.g., 'akismet', 'elementor', 'wordpress-seo'"),
   status: z.enum(['inactive', 'active']).optional().default('active').describe("Plugin activation status")
 }).strict();
 

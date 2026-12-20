@@ -920,8 +920,8 @@ const createContentSchema = z.object({
   featured_media: z.number().optional().describe("Featured image ID"),
   format: z.string().optional().describe("Post format (standard, aside, gallery, etc.)"),
   menu_order: z.number().optional().describe("Menu order (for pages)"),
-  meta: z.record(z.any()).optional().describe("Meta fields"),
-  custom_fields: z.record(z.any()).optional().describe("Custom fields specific to this content type")
+  meta: z.record(z.string(), z.any()).optional().describe("Meta fields"),
+  custom_fields: z.record(z.string(), z.any()).optional().describe("Custom fields specific to this content type")
 });
 
 const contentEditSchema = z.object({
@@ -983,8 +983,8 @@ const updateContentSchemaShape = {
   featured_media: z.number().optional().describe("Featured image ID"),
   format: z.string().optional().describe("Post format (standard, aside, gallery, etc.)"),
   menu_order: z.number().optional().describe("Menu order"),
-  meta: z.record(z.any()).optional().describe("Meta fields"),
-  custom_fields: z.record(z.any()).optional().describe("Custom fields")
+  meta: z.record(z.string(), z.any()).optional().describe("Meta fields"),
+  custom_fields: z.record(z.string(), z.any()).optional().describe("Custom fields")
 };
 
 // NOTE: mutual exclusion of `content` and `content_edit` is enforced at runtime
@@ -1018,8 +1018,8 @@ const findContentByUrlUpdateFieldsShape = {
     "Mutually exclusive with `content` — provide one or the other, not both."
   ),
   status: z.string().optional(),
-  meta: z.record(z.any()).optional(),
-  custom_fields: z.record(z.any()).optional()
+  meta: z.record(z.string(), z.any()).optional(),
+  custom_fields: z.record(z.string(), z.any()).optional()
 };
 
 const findContentByUrlSchema = z.object({
