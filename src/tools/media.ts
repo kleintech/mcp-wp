@@ -1,6 +1,10 @@
 // src/tools/media.ts
 import axios from 'axios';
 import FormData from 'form-data';
+import { callerUrlRequestOptions, createLimiter, isRemoteMode } from '../url-guard.js';
+
+// Process-wide: per-call caps alone let a 20-message batch buffer ~20x the cap.
+const mediaUploadLimiter = createLimiter(2);
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -257,7 +261,8 @@ async function loadUploadFromUrl(sourceUrl: string, explicitTitle?: string): Pro
 
   const response = await axios.get<ArrayBuffer>(sourceUrl, {
     responseType: 'arraybuffer',
-    headers: userAgentHeader()
+    headers: userAgentHeader(),
+    ...(await callerUrlRequestOptions(sourceUrl, maxMediaBytes()))
   });
   const contentTypeHeader = response.headers['content-type'];
   const mimeType = normalizeMimeType(typeof contentTypeHeader === 'string' ? contentTypeHeader : undefined);
@@ -272,6 +277,23 @@ async function loadUploadFromUrl(sourceUrl: string, explicitTitle?: string): Pro
   };
 }
 
+/**
+ * Over stdio the caller is the local user, so reading a local file is the
+ * point. Over HTTP the caller is remote and the file would be read from the
+ * server's own filesystem: /proc/self/environ alone holds every WordPress
+ * password and the MCP token. Opt back in with MCP_WP_ALLOW_LOCAL_FILES=true.
+ */
+function localFileUploadsAllowed(): boolean {
+  if (!isRemoteMode()) return true;
+  return process.env.MCP_WP_ALLOW_LOCAL_FILES === 'true';
+}
+
+/** Cap on a source_url download: without one, a single call can buffer gigabytes. */
+function maxMediaBytes(): number {
+  const configured = Number(process.env.MCP_WP_MEDIA_MAX_BYTES);
+  return Number.isFinite(configured) && configured > 0 ? configured : 50 * 1024 * 1024;
+}
+
 async function loadUploadSource(params: CreateMediaParams) {
   const sourceCount = Number(Boolean(params.source_url)) + Number(Boolean(params.file_path));
 
@@ -280,6 +302,9 @@ async function loadUploadSource(params: CreateMediaParams) {
   }
 
   if (params.file_path) {
+    if (!localFileUploadsAllowed()) {
+      throw new Error('file_path uploads are disabled when the server runs over HTTP (the path would be read on the server, not on your machine). Use source_url instead.');
+    }
     return loadUploadFromFilePath(params.file_path, params.title);
   }
 
@@ -295,6 +320,10 @@ function appendOptionalFormField(form: FormData, key: string, value: string | nu
 }
 
 async function uploadMedia(params: CreateMediaParams): Promise<WPMedia> {
+  return mediaUploadLimiter(() => uploadMediaUnlimited(params));
+}
+
+async function uploadMediaUnlimited(params: CreateMediaParams): Promise<WPMedia> {
   const uploadSource = await loadUploadSource(params);
   const form = new FormData();
   const title = params.title?.trim() || uploadSource.derivedTitle;

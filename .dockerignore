@@ -1,0 +1,9 @@
+node_modules
+build
+logs
+.env
+.env.*
+.git
+.claude
+tests
+*.log
